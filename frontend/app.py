@@ -1,91 +1,211 @@
 import streamlit as st
 import requests
 
-
 API_URL = "http://127.0.0.1:8000"
 
 st.set_page_config(
-    page_title="RAG Chatbot",
+    page_title="Enterprise Knowledge Assistant",
     page_icon="🤖",
-    layout="centered"
+    layout="wide"
 )
 
-
-st.title("🤖 RAG Chatbot")
-st.caption("Upload a document and ask questions from it")
+# ==========================================
+# Session State
+# ==========================================
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-if "document_uploaded" not in st.session_state:
-    st.session_state.document_uploaded = False
+if "documents_uploaded" not in st.session_state:
+    st.session_state.documents_uploaded = False
 
+
+# ==========================================
+# Header
+# ==========================================
+
+st.title("🤖 Enterprise Knowledge Assistant")
+
+st.markdown(
+    """
+Upload one or more documents and ask questions using
+**Retrieval-Augmented Generation (RAG)**.
+"""
+)
+
+
+# ==========================================
+# Sidebar
+# ==========================================
 
 with st.sidebar:
-    st.header("📄 Upload Document")
 
-    uploaded_file = st.file_uploader(
-        "Upload PDF / TXT / DOCX",
-        type=["pdf", "txt", "docx"]
+    st.header("📂 Upload Documents")
+
+    uploaded_files = st.file_uploader(
+        "Upload PDF / DOCX / TXT",
+        type=["pdf", "docx", "txt"],
+        accept_multiple_files=True
     )
 
-    if uploaded_file:
-        if st.button("Upload Document"):
-            with st.spinner("Indexing document... ⏳"):
+    if st.button("📤 Upload Documents"):
+
+        if uploaded_files:
+
+            with st.spinner("Uploading and indexing documents..."):
+
+                files = []
+
+                for file in uploaded_files:
+
+                    files.append(
+                        (
+                            "files",
+                            (
+                                file.name,
+                                file.getvalue()
+                            )
+                        )
+                    )
 
                 try:
+
                     response = requests.post(
                         f"{API_URL}/upload",
-                        files={"file": (uploaded_file.name, uploaded_file.getvalue())}
+                        files=files
                     )
 
                     if response.status_code == 200:
-                        st.success("✅ Document uploaded and indexed successfully")
-                        st.session_state.document_uploaded = True
+
+                        result = response.json()
+
+                        st.success(result["message"])
+
+                        st.info(
+                            f"""
+Documents Uploaded : {result['documents_uploaded']}
+
+Chunks Added : {result['chunks_added']}
+
+Total Chunks : {result['total_chunks']}
+"""
+                        )
+
+                        st.session_state.documents_uploaded = True
+
                         st.session_state.messages = []
+
                     else:
+
                         st.error(response.text)
 
                 except requests.exceptions.ConnectionError:
-                    st.error("❌ Backend not running. Please start the server first.")
 
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+                    st.error("❌ FastAPI server is not running.")
 
-if st.session_state.document_uploaded:
+        else:
 
-    user_input = st.chat_input("Ask a question about your document...")
+            st.warning("Please select at least one file.")
 
-    if user_input:
+    st.divider()
+
+    if st.button("🗑 Clear Chat"):
+
+        st.session_state.messages = []
+
+        st.rerun()
+
+
+# ==========================================
+# Chat History
+# ==========================================
+
+for msg in st.session_state.messages:
+
+    with st.chat_message(msg["role"]):
+
+        st.markdown(msg["content"])
+
+
+# ==========================================
+# Chat Section
+# ==========================================
+
+if st.session_state.documents_uploaded:
+
+    question = st.chat_input(
+        "Ask a question about your documents..."
+    )
+
+    if question:
+
         st.session_state.messages.append(
-            {"role": "user", "content": user_input}
+
+            {
+                "role": "user",
+                "content": question
+            }
+
         )
 
         with st.chat_message("user"):
-            st.markdown(user_input)
+
+            st.markdown(question)
 
         with st.chat_message("assistant"):
-            with st.spinner("Thinking... 🤔"):
+
+            with st.spinner("Thinking..."):
 
                 try:
+
                     response = requests.post(
+
                         f"{API_URL}/ask",
-                        json={"query": user_input}
+
+                        json={
+                            "question": question
+                        }
+
                     )
 
                     if response.status_code == 200:
-                        answer = response.json()["answer"]
+
+                        result = response.json()
+
+                        answer = result["answer"]
+
+                        sources = result.get("sources", [])
+
+                        # Show Answer
                         st.markdown(answer)
 
+                        # Show Sources only if answer exists
+                        if sources:
+
+                            st.markdown("### 📄 Source")
+
+                            for source in sources:
+
+                                st.write(
+                                    f"• **{source['document']}** (Page {source['page']})"
+                                )
+
+                        # Save chat history
                         st.session_state.messages.append(
-                            {"role": "assistant", "content": answer}
+                            {
+                                "role": "assistant",
+                                "content": answer
+                            }
                         )
+
                     else:
+
                         st.error(response.text)
 
                 except requests.exceptions.ConnectionError:
-                    st.error("❌ Backend not running.")
+
+                    st.error("❌ Backend server is not running.")
 
 else:
-    st.info("👈 Please upload a document first to start chatting.")
+
+    st.info("👈 Upload documents to begin chatting.")

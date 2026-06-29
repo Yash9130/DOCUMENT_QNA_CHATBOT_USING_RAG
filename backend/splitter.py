@@ -1,6 +1,41 @@
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+from config import (
+    CHUNK_SIZE,
+    CHUNK_OVERLAP
+)
+
+
 def text_splitter(documents):
-    text_splitter = RecursiveCharacterTextSplitter(chunk_size = 2000, chunk_overlap = 200)
-    docs = text_splitter.split_documents(documents)
-    return docs
+    """
+    Split documents into chunks while
+    preserving metadata.
+    """
+
+    splitter = RecursiveCharacterTextSplitter(
+
+        chunk_size=CHUNK_SIZE,
+
+        chunk_overlap=CHUNK_OVERLAP,
+
+        separators=[
+            "\n\n",
+            "\n",
+            ". ",
+            " ",
+            ""
+        ]
+
+    )
+
+    chunks = splitter.split_documents(
+        documents
+    )
+
+    # Add chunk ids
+
+    for index, chunk in enumerate(chunks):
+
+        chunk.metadata["chunk_id"] = index + 1
+
+    return chunks

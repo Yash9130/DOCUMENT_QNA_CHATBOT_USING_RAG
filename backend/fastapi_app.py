@@ -1,83 +1,177 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from pydantic import BaseModel
-from document_load import document_loader
-from splitter import text_splitter
-from vector_db import add_documents, reset_collection
-from rag_app import ask_llm
+from typing import List
 import os
 import shutil
-import re
 
-app = FastAPI(title="RAG API")
+from config import UPLOAD_DIR
+from document_load import load_documents
+from splitter import text_splitter
+from vector_db import (
+    add_documents,
+    reset_collection,
+    get_collection_count
+)
+from rag_app import ask_llm
 
-UPLOAD_DIR = "uploaded_files"
+# ==========================================
+# FastAPI App
+# ==========================================
+
+app = FastAPI(
+    title="Enterprise Knowledge Assistant",
+    version="1.0"
+)
+
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+
+# ==========================================
+# Models
+# ==========================================
 
 class QueryRequest(BaseModel):
-    query: str
+    question: str
 
 
 class QueryResponse(BaseModel):
     answer: str
+    sources: list
 
 
-class UploadResponse(BaseModel):
-    message: str
-
+# ==========================================
+# Home
+# ==========================================
 
 @app.get("/")
 def home():
-    return {"message": "RAG API is running"}
+
+    return {
+        "message": "Enterprise Knowledge Assistant API Running"
+    }
 
 
-@app.post("/upload", response_model=UploadResponse)
-async def upload_file(file: UploadFile = File(...)):
+# ==========================================
+# Upload Documents
+# ==========================================
+
+@app.post("/upload")
+async def upload_documents(
+    files: List[UploadFile] = File(...)
+):
+
     try:
-        # 1 Clear old embeddings
+
+        # --------------------------------------
+        # Delete Old Chroma Embeddings
+        # --------------------------------------
+
         reset_collection()
 
-        # 2 Delete old uploaded files
+        # --------------------------------------
+        # Delete Old Uploaded Files
+        # --------------------------------------
+
         if os.path.exists(UPLOAD_DIR):
             shutil.rmtree(UPLOAD_DIR)
 
         os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-        # 3 Save new file
-        file_path = os.path.join(UPLOAD_DIR, file.filename)
+        # --------------------------------------
+        # Save Uploaded Files
+        # --------------------------------------
 
-        with open(file_path, "wb") as f:
-            f.write(await file.read())
+        saved_files = []
 
-        # 4 Load document
-        documents = document_loader(file_path)
+        for file in files:
 
-        # Add metadata and clean extra spaces from content
-        for doc in documents:
-            doc.metadata["source"] = file.filename
-            doc.page_content = re.sub(r'\s+', ' ', doc.page_content).strip()
+            file_path = os.path.join(
+                UPLOAD_DIR,
+                file.filename
+            )
 
-        # 5 Split
-        splitted_docs = text_splitter(documents)
+            with open(file_path, "wb") as f:
+                f.write(await file.read())
 
-        # 6 Store embeddings
-        add_documents(splitted_docs)
+            saved_files.append(file_path)
 
-        return UploadResponse(
-            message="Old data deleted. New file indexed successfully."
+        # --------------------------------------
+        # Load Documents
+        # --------------------------------------
+
+        documents = load_documents(saved_files)
+
+        # --------------------------------------
+        # Split Documents
+        # --------------------------------------
+
+        chunks = text_splitter(documents)
+
+        # --------------------------------------
+        # Store Embeddings
+        # --------------------------------------
+
+        add_documents(chunks)
+
+        return {
+
+            "message": "Documents uploaded successfully.",
+
+            "documents_uploaded": len(saved_files),
+
+            "chunks_added": len(chunks),
+
+            "total_chunks": get_collection_count()
+
+        }
+
+    except Exception as e:
+
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
+
+
+# ==========================================
+# Ask Question
+# ==========================================
+
+@app.post(
+    "/ask",
+    response_model=QueryResponse
+)
+def ask_question(request: QueryRequest):
+
+    try:
+
+        result = ask_llm(request.question)
+
+        return QueryResponse(
+
+            answer=result["answer"],
+
+            sources=result["sources"]
+
         )
 
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
 
 
-# ==============================
-# Ask Endpoint
-# ==============================
+# ==========================================
+# Statistics
+# ==========================================
 
-@app.post("/ask", response_model=QueryResponse)
-def ask_query(request: QueryRequest):
-    try:
-        answer = ask_llm(request.query)
-        return QueryResponse(answer=answer)
+@app.get("/stats")
+def stats():
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    return {
+
+        "total_chunks": get_collection_count()
+
+    }

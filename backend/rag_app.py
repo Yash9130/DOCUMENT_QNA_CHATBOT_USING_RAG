@@ -1,47 +1,141 @@
-from langchain_groq import ChatGroq
-from vector_db import get_retriever
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import RunnablePassthrough
-from langchain_core.output_parsers import StrOutputParser
-import os
 from dotenv import load_dotenv
+
+from langchain_groq import ChatGroq
+from langchain_core.output_parsers import StrOutputParser
+
+from config import LLM_MODEL
+from prompts import QA_PROMPT
+
+from vector_db import get_retriever
+from utils import (
+    format_docs,
+    extract_sources
+)
 
 load_dotenv()
 
-llm = ChatGroq(model = 'openai/gpt-oss-20b')
+# ==========================================
+# LLM
+# ==========================================
+
+llm = ChatGroq(
+    model=LLM_MODEL,
+    temperature=0
+)
 
 parser = StrOutputParser()
 
-def chat_template():
-    prompt = ChatPromptTemplate.from_template(
-        """
-        Use the provided context to answer the question. If the answer is not contained
-        in the context, say "I don't know".
+retriever = get_retriever()
 
-        Context:
-        {context}
 
-        Question:
-        {question}
-        """
-    )
+# ==========================================
+# Ask Question
+# ==========================================
 
-    return prompt
+def ask_llm(question: str):
+    """
+    Enterprise RAG Pipeline
 
-def qa_chain(prompt, retriever):
-    rag_chain=(
-        {
-            "context": retriever,
-            "question" : RunnablePassthrough()
+    Returns:
+    {
+        "answer": "...",
+        "sources": [...]
+    }
+    """
+
+    # ------------------------------------------
+    # Retrieve Relevant Documents
+    # ------------------------------------------
+
+    docs = retriever.invoke(question)
+
+    if not docs:
+
+        return {
+
+            "answer": "I couldn't find this information in the uploaded documents.",
+
+            "sources": []
+
         }
-        |
-        prompt | llm
+
+    # ------------------------------------------
+    # Build Context
+    # ------------------------------------------
+
+    context = format_docs(docs)
+
+    # ------------------------------------------
+    # Prompt
+    # ------------------------------------------
+
+    prompt = QA_PROMPT.invoke(
+
+        {
+
+            "context": context,
+
+            "question": question
+
+        }
+
     )
 
-    return rag_chain
-chain = qa_chain(chat_template(), get_retriever())
+    # ------------------------------------------
+    # Generate Answer
+    # ------------------------------------------
 
-def ask_llm(question:str):
-    response = chain.invoke(question)
-    return parser.invoke(response)
+    response = llm.invoke(prompt)
 
+    answer = parser.invoke(response).strip()
+
+    # ------------------------------------------
+    # If LLM says answer not found
+    # Do NOT return any source
+    # ------------------------------------------
+
+    answer_lower = answer.lower()
+
+    not_found_patterns = [
+
+        "couldn't find",
+
+        "could not find",
+
+        "not found",
+
+        "not available",
+
+        "no information",
+
+        "information is unavailable",
+
+        "not mentioned",
+
+        "does not mention"
+
+    ]
+
+    if any(pattern in answer_lower for pattern in not_found_patterns):
+
+        return {
+
+            "answer": answer,
+
+            "sources": []
+
+        }
+
+    # ------------------------------------------
+    # Extract Sources
+    # ------------------------------------------
+
+    sources = extract_sources(docs)
+
+    return {
+
+        "answer": answer,
+
+        "sources": sources
+
+    }
